@@ -42,6 +42,8 @@ final class WidgetState {
         copyContextString(intent, editor, Constants.EXTRA_NEXT_CONTEXT, Constants.EXTRA_NEXT);
         copyString(intent, editor, Constants.EXTRA_STATUS);
         copyString(intent, editor, Constants.EXTRA_PROVIDER);
+        copyString(intent, editor, Constants.EXTRA_RAW_LYRICS);
+        copyString(intent, editor, Constants.EXTRA_LYRICS_JSON);
         if (intent.hasExtra(Constants.EXTRA_PLAYING)) {
             editor.putBoolean(Constants.EXTRA_PLAYING, intent.getBooleanExtra(Constants.EXTRA_PLAYING, false));
         }

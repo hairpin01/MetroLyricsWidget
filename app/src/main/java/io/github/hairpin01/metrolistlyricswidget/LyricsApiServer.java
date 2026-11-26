@@ -142,6 +142,9 @@ final class LyricsApiServer {
             } else if (path.equals("/") || path.startsWith("/state")) {
                 body = buildStateJson();
                 contentType = "application/json";
+            } else if (path.startsWith("/lyrics")) {
+                body = buildLyricsJson();
+                contentType = "application/json";
             } else {
                 sendResponse(client.getOutputStream(), 404, "application/json",
                         "{\"error\":\"not found\",\"path\":" + jsonString(path) + "}");
@@ -187,6 +190,34 @@ final class LyricsApiServer {
     }
 
     // ── JSON builder ─────────────────────────────────────────────────────────
+
+    private String buildLyricsJson() {
+        SharedPreferences state = appContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
+        String trackId  = clean(state.getString(Constants.EXTRA_TRACK_ID, ""));
+        String title    = clean(state.getString(Constants.EXTRA_TITLE, ""));
+        String artist   = clean(state.getString(Constants.EXTRA_ARTIST, ""));
+        String provider = clean(state.getString(Constants.EXTRA_PROVIDER, ""));
+        String rawLyrics = state.getString(Constants.EXTRA_RAW_LYRICS, "");
+        String lyricsJson = state.getString(Constants.EXTRA_LYRICS_JSON, "");
+        if (lyricsJson == null || lyricsJson.trim().isEmpty()) {
+            lyricsJson = "[]";
+        }
+        boolean karaoke = state.getBoolean(Constants.EXTRA_KARAOKE, false);
+        long duration   = state.getLong(Constants.EXTRA_DURATION, 0L);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append('{');
+        appendField(sb, "track_id", trackId);     sb.append(',');
+        appendField(sb, "title", title);           sb.append(',');
+        appendField(sb, "artist", artist);         sb.append(',');
+        appendField(sb, "provider", provider);     sb.append(',');
+        appendField(sb, "raw_lyrics", rawLyrics);   sb.append(',');
+        sb.append("\"karaoke\":").append(karaoke).append(',');
+        sb.append("\"duration_ms\":").append(duration).append(',');
+        sb.append("\"lyrics\":").append(lyricsJson);
+        sb.append('}');
+        return sb.toString();
+    }
 
     private String buildStateJson() {
         SharedPreferences state = appContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);

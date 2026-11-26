@@ -68,6 +68,8 @@ final class MetroBridge implements Runnable {
     private long nextSettingsReadAtMs;
     private volatile String lyricProvider = "";
     private volatile String lyricsTrackId = "";
+    private volatile String currentRawLyrics = "";
+    private volatile String currentLyricsJson = "[]";
     private Future<?> loaderTask;
 
     private String currentTrackId = "";
@@ -158,6 +160,8 @@ final class MetroBridge implements Runnable {
         lyricLines = Collections.emptyList();
         lyricsTrackId = "";
         lyricProvider = "";
+        currentRawLyrics = "";
+        currentLyricsJson = "[]";
         lyricsOffsetMs = 0;
         if (loaderTask != null) loaderTask.cancel(true);
     }
@@ -170,6 +174,8 @@ final class MetroBridge implements Runnable {
         lyricLines = Collections.emptyList();
         lyricsTrackId = "";
         lyricProvider = "";
+        currentRawLyrics = "";
+        currentLyricsJson = "[]";
         lyricsOffsetMs = 0;
         lastPayload = "";
 
@@ -463,6 +469,8 @@ final class MetroBridge implements Runnable {
         }
 
         lyricLines = Collections.unmodifiableList(mergeSameTime(parsed));
+        currentRawLyrics = rawLyrics;
+        currentLyricsJson = buildJsonFromLines(lyricLines);
         lyricsTrackId = trackId;
         lyricProvider = provider == null ? "" : provider.trim();
         lyricsOffsetMs = offsetMs;
@@ -470,6 +478,23 @@ final class MetroBridge implements Runnable {
         handler.removeCallbacks(this);
         handler.post(this);
         return true;
+    }
+
+    private static String buildJsonFromLines(List<LyricLine> lines) {
+        if (lines == null || lines.isEmpty()) return "[]";
+        StringBuilder sb = new StringBuilder("(".replace("(", "["));
+        boolean first = true;
+        for (LyricLine line : lines) {
+            if (line == null) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append("{\"time_ms\":").append(line.timeMs);
+            sb.append(",\"text\":").append(LyricsApiServer.jsonString(line.text));
+            sb.append(",\"bg\":").append(line.background);
+            sb.append('}');
+        }
+        sb.append(']');
+        return sb.toString();
     }
 
     private List<LyricLine> parseUsingMetroList(String rawLyrics) {
@@ -737,6 +762,13 @@ final class MetroBridge implements Runnable {
             intent.putExtra(Constants.EXTRA_ACTIVE_START, activeStart);
             intent.putExtra(Constants.EXTRA_ACTIVE_END, activeEnd);
             intent.putExtra(Constants.EXTRA_KARAOKE, karaoke);
+            if (currentTrackId.equals(lyricsTrackId)) {
+                intent.putExtra(Constants.EXTRA_RAW_LYRICS, currentRawLyrics);
+                intent.putExtra(Constants.EXTRA_LYRICS_JSON, currentLyricsJson);
+            } else {
+                intent.putExtra(Constants.EXTRA_RAW_LYRICS, "");
+                intent.putExtra(Constants.EXTRA_LYRICS_JSON, "[]");
+            }
             context.sendBroadcast(intent);
         } catch (Throwable error) {
             log("widget broadcast failed: " + error);

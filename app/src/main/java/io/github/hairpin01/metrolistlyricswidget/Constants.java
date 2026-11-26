@@ -28,4 +28,6 @@ public final class Constants {
     public static final String EXTRA_ACTIVE_START = "active_start";
     public static final String EXTRA_ACTIVE_END = "active_end";
     public static final String EXTRA_KARAOKE = "karaoke";
+    public static final String EXTRA_RAW_LYRICS = "raw_lyrics";
+    public static final String EXTRA_LYRICS_JSON = "lyrics_json";
 }
