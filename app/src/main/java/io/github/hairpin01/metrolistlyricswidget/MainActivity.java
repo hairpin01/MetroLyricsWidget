@@ -44,7 +44,6 @@ import com.google.android.material.snackbar.Snackbar;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
-
 public class MainActivity extends Activity {
     private static final int REQUEST_IMAGE = 40;
     private static final int PAGE_HOME = 0;
@@ -151,6 +150,7 @@ public class MainActivity extends Activity {
         refreshHomePreviewStyle();
         WidgetState.updateAll(MainActivity.this);
     };
+    private LyricsApiServer apiServer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -168,6 +168,7 @@ public class MainActivity extends Activity {
         bindKaraokeSettings();
         bindTextSettings();
         bindActions();
+        bindApiSettings();
         bindAbout();
         if (savedInstanceState == null) playHomeEntrance();
     }
@@ -213,7 +214,8 @@ public class MainActivity extends Activity {
         widgetRefreshHandler.removeCallbacks(widgetRefreshRunnable);
         if (homePreviewAnimator != null) homePreviewAnimator.cancel();
         if (homeSizeAnimator != null) homeSizeAnimator.cancel();
-        if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
+if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
+        if (apiServer != null) apiServer.stop();
         super.onDestroy();
     }
 
@@ -1302,6 +1304,60 @@ public class MainActivity extends Activity {
                 refreshWidgets();
             }
         });
+    }
+    private void bindApiSettings() {
+        MaterialSwitch apiSwitch = findViewById(R.id.api_enabled_switch);
+        EditText apiPortInput = findViewById(R.id.api_port_input);
+        TextView apiStatusLabel = findViewById(R.id.api_status_label);
+
+        if (apiSwitch == null) return; // layout not present (shouldn't happen)
+
+        boolean enabled = WidgetSettings.apiEnabled(this);
+        int port = WidgetSettings.apiPort(this);
+        apiSwitch.setChecked(enabled);
+        apiPortInput.setText(String.valueOf(port));
+        apiPortInput.setEnabled(!enabled);
+
+        if (apiServer == null) apiServer = new LyricsApiServer(this);
+        applyApiServer(enabled, port, apiStatusLabel);
+
+        apiSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            int p = parsePortInput(apiPortInput);
+            WidgetSettings.setApiEnabled(this, isChecked);
+            WidgetSettings.setApiPort(this, p);
+            apiPortInput.setEnabled(!isChecked);
+            applyApiServer(isChecked, p, apiStatusLabel);
+        });
+
+        apiPortInput.setOnEditorActionListener((v, actionId, event) -> {
+            boolean active = apiSwitch.isChecked();
+            int p = parsePortInput(apiPortInput);
+            WidgetSettings.setApiPort(this, p);
+            if (active) applyApiServer(true, p, apiStatusLabel);
+            return false;
+        });
+    }
+
+    private void applyApiServer(boolean enable, int port, TextView statusLabel) {
+        if (apiServer == null) return;
+        if (enable) {
+            apiServer.start(port);
+            if (statusLabel != null)
+                statusLabel.setText("Слушает на 127.0.0.1:" + port);
+        } else {
+            apiServer.stop();
+            if (statusLabel != null)
+                statusLabel.setText("Выключено");
+        }
+    }
+
+    private int parsePortInput(EditText input) {
+        try {
+            int v = Integer.parseInt(input.getText().toString().trim());
+            return Math.max(1024, Math.min(65535, v));
+        } catch (NumberFormatException ignored) {
+            return LyricsApiServer.DEFAULT_PORT;
+        }
     }
 
     private void bindActions() {

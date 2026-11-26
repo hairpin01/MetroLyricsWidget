@@ -70,6 +70,8 @@ final class WidgetSettings {
     private static final String KEY_KARAOKE_ACTIVE_COLOR_MODE = "karaoke_active_color_mode";
     private static final String KEY_KARAOKE_ACTIVE_COLOR = "karaoke_active_color";
     private static final String KEY_LYRICS_TIMING_OFFSET_MS = "lyrics_timing_offset_ms";
+    private static final String KEY_API_ENABLED = "api_enabled";
+    private static final String KEY_API_PORT    = "api_port";
 
     private WidgetSettings() {}
 
@@ -398,6 +400,24 @@ final class WidgetSettings {
         prefs(context).edit().putInt(KEY_LYRICS_TIMING_OFFSET_MS,
                 clamp(value, LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS)).apply();
         notifySettingsChanged(context);
+    }
+
+    // ── REST API ──────────────────────────────────────────────────────────────
+
+    static boolean apiEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_API_ENABLED, false);
+    }
+
+    static void setApiEnabled(Context context, boolean value) {
+        prefs(context).edit().putBoolean(KEY_API_ENABLED, value).apply();
+    }
+
+    static int apiPort(Context context) {
+        return clamp(prefs(context).getInt(KEY_API_PORT, LyricsApiServer.DEFAULT_PORT), 1024, 65535);
+    }
+
+    static void setApiPort(Context context, int value) {
+        prefs(context).edit().putInt(KEY_API_PORT, clamp(value, 1024, 65535)).apply();
     }
 
     static void reset(Context context) {
