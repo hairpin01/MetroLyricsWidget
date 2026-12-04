@@ -6,7 +6,10 @@ import android.app.PendingIntent;
 import android.app.WallpaperManager;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
+import android.Manifest;
 import android.content.Intent;
+import android.os.Build;
+import android.content.pm.PackageManager;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -150,7 +153,7 @@ public class MainActivity extends Activity {
         refreshHomePreviewStyle();
         WidgetState.updateAll(MainActivity.this);
     };
-    private LyricsApiServer apiServer;
+    // REST API now runs in a foreground service (LyricsApiService).
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -215,7 +218,7 @@ public class MainActivity extends Activity {
         if (homePreviewAnimator != null) homePreviewAnimator.cancel();
         if (homeSizeAnimator != null) homeSizeAnimator.cancel();
 if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
-        if (apiServer != null) apiServer.stop();
+        // API lives in a foreground service and survives the activity.
         super.onDestroy();
     }
 
@@ -1318,7 +1321,6 @@ if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
         apiPortInput.setText(String.valueOf(port));
         apiPortInput.setEnabled(!enabled);
 
-        if (apiServer == null) apiServer = new LyricsApiServer(this);
         applyApiServer(enabled, port, apiStatusLabel);
 
         apiSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -1339,16 +1341,24 @@ if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
     }
 
     private void applyApiServer(boolean enable, int port, TextView statusLabel) {
-        if (apiServer == null) return;
         if (enable) {
-            apiServer.start(port);
+            ensureNotificationPermission();
+            LyricsApiService.start(this, port);
             if (statusLabel != null)
                 statusLabel.setText("Слушает на 127.0.0.1:" + port);
         } else {
-            apiServer.stop();
+            LyricsApiService.stop(this);
             if (statusLabel != null)
                 statusLabel.setText("Выключено");
         }
+    }
+
+    /** Android 13+ needs POST_NOTIFICATIONS before the FGS notification can show. */
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) return;
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0x4672);
     }
 
     private int parsePortInput(EditText input) {

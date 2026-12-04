@@ -8,4 +8,10 @@
     <string name="navigation_about">О приложении</string>
     <string name="app_logo_description">Логотип MetroLyrics</string>
     <string name="demo_toggle_description">Запустить или приостановить живое демо</string>
+
+    <!-- Foreground service hosting the local REST API -->
+    <string name="api_notification_channel">Локальный REST API</string>
+    <string name="api_notification_channel_desc">Фоновое уведомление, которое не даёт системе убить HTTP-сервер виджета</string>
+    <string name="api_notification_title">MetroLyrics API работает</string>
+    <string name="api_notification_text">Слушает на 127.0.0.1:%1$d</string>
 </resources>

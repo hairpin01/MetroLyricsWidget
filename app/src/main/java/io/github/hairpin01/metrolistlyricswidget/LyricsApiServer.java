@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Minimal HTTP/1.1 REST API server exposing current playback state as JSON.
@@ -40,7 +41,9 @@ final class LyricsApiServer {
 
     private final Context appContext;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicInteger generation = new AtomicInteger(0);
     private volatile ServerSocket serverSocket;
+    private volatile int currentPort = -1;
     private final ExecutorService acceptor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "LyricsApi-acceptor");
@@ -62,24 +65,39 @@ final class LyricsApiServer {
 
     /** Start listening on the given port. No-op if already running on the same port. */
     void start(final int port) {
-        if (running.getAndSet(true)) {
-            stop();
+        final int gen;
+        synchronized (this) {
+            if (running.get() && port == currentPort) return;
+            // Tear down any existing listener before binding the new one.
+            running.set(false);
+            ServerSocket old = serverSocket;
+            serverSocket = null;
+            if (old != null) closeQuietly(old);
+            gen = generation.incrementAndGet();
+            currentPort = port;
             running.set(true);
         }
         acceptor.execute(new Runnable() {
             @Override public void run() {
-                listen(port);
+                listen(port, gen);
             }
         });
     }
 
     /** Stop the server and close the socket. */
     void stop() {
-        running.set(false);
-        ServerSocket ss = serverSocket;
-        if (ss != null) {
-            try { ss.close(); } catch (IOException ignored) {}
+        synchronized (this) {
+            generation.incrementAndGet();
+            running.set(false);
+            ServerSocket ss = serverSocket;
+            serverSocket = null;
+            currentPort = -1;
+            if (ss != null) closeQuietly(ss);
         }
+    }
+
+    private static void closeQuietly(ServerSocket ss) {
+        try { ss.close(); } catch (IOException ignored) {}
     }
 
     boolean isRunning() {
@@ -88,19 +106,19 @@ final class LyricsApiServer {
 
     // ── accept loop ──────────────────────────────────────────────────────────
 
-    private void listen(int port) {
+    private void listen(int port, int gen) {
         try {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
             ss.bind(new InetSocketAddress("127.0.0.1", port));
             serverSocket = ss;
             Log.i(TAG, "REST API listening on 127.0.0.1:" + port);
-            while (running.get()) {
+            while (running.get() && generation.get() == gen) {
                 final Socket client;
                 try {
                     client = ss.accept();
                 } catch (IOException e) {
-                    if (!running.get()) break;
+                    if (!running.get() || generation.get() != gen) break;
                     Log.w(TAG, "accept error: " + e.getMessage());
                     continue;
                 }
@@ -111,10 +129,13 @@ final class LyricsApiServer {
                 });
             }
         } catch (IOException e) {
-            if (running.get()) Log.e(TAG, "server socket error: " + e.getMessage());
+            if (running.get() && generation.get() == gen)
+                Log.e(TAG, "server socket error: " + e.getMessage());
         } finally {
-            running.set(false);
-            Log.i(TAG, "REST API stopped");
+            if (generation.get() == gen) {
+                running.set(false);
+                Log.i(TAG, "REST API stopped");
+            }
         }
     }
 
