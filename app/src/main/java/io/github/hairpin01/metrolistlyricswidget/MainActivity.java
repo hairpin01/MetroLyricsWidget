@@ -1,16 +1,18 @@
 package io.github.hairpin01.metrolistlyricswidget;
 
+import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.app.WallpaperManager;
 import android.appwidget.AppWidgetManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
-import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
-import android.content.pm.PackageManager;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
@@ -153,7 +155,11 @@ public class MainActivity extends Activity {
         refreshHomePreviewStyle();
         WidgetState.updateAll(MainActivity.this);
     };
-    // REST API now runs in a foreground service (LyricsApiService).
+    private final BroadcastReceiver apiStatusReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            refreshApiStatus();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -174,6 +180,20 @@ public class MainActivity extends Activity {
         bindApiSettings();
         bindAbout();
         if (savedInstanceState == null) playHomeEntrance();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        registerReceiver(apiStatusReceiver, new IntentFilter(LyricsApiService.ACTION_STATUS_CHANGED),
+                Context.RECEIVER_NOT_EXPORTED);
+        refreshApiStatus();
+    }
+
+    @Override
+    protected void onStop() {
+        unregisterReceiver(apiStatusReceiver);
+        super.onStop();
     }
 
     @Override
@@ -217,8 +237,7 @@ public class MainActivity extends Activity {
         widgetRefreshHandler.removeCallbacks(widgetRefreshRunnable);
         if (homePreviewAnimator != null) homePreviewAnimator.cancel();
         if (homeSizeAnimator != null) homeSizeAnimator.cancel();
-if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
-        // API lives in a foreground service and survives the activity.
+        if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
         super.onDestroy();
     }
 
@@ -1311,54 +1330,55 @@ if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
     private void bindApiSettings() {
         MaterialSwitch apiSwitch = findViewById(R.id.api_enabled_switch);
         EditText apiPortInput = findViewById(R.id.api_port_input);
-        TextView apiStatusLabel = findViewById(R.id.api_status_label);
-
-        if (apiSwitch == null) return; // layout not present (shouldn't happen)
+        if (apiSwitch == null || apiPortInput == null) return;
 
         boolean enabled = WidgetSettings.apiEnabled(this);
-        int port = WidgetSettings.apiPort(this);
+        apiSwitch.setSaveEnabled(false);
+        apiPortInput.setSaveEnabled(false);
+        apiSwitch.setOnCheckedChangeListener(null);
         apiSwitch.setChecked(enabled);
-        apiPortInput.setText(String.valueOf(port));
+        apiPortInput.setText(String.valueOf(WidgetSettings.apiPort(this)));
         apiPortInput.setEnabled(!enabled);
-
-        applyApiServer(enabled, port, apiStatusLabel);
+        applyApiServer(enabled);
 
         apiSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            int p = parsePortInput(apiPortInput);
+            int port = parsePortInput(apiPortInput);
+            WidgetSettings.setApiPort(this, port);
             WidgetSettings.setApiEnabled(this, isChecked);
-            WidgetSettings.setApiPort(this, p);
+            apiPortInput.setText(String.valueOf(port));
             apiPortInput.setEnabled(!isChecked);
-            applyApiServer(isChecked, p, apiStatusLabel);
+            applyApiServer(isChecked);
+            if (isChecked && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0x4672);
+            }
         });
 
         apiPortInput.setOnEditorActionListener((v, actionId, event) -> {
-            boolean active = apiSwitch.isChecked();
-            int p = parsePortInput(apiPortInput);
-            WidgetSettings.setApiPort(this, p);
-            if (active) applyApiServer(true, p, apiStatusLabel);
+            WidgetSettings.setApiPort(this, parsePortInput(apiPortInput));
             return false;
         });
     }
 
-    private void applyApiServer(boolean enable, int port, TextView statusLabel) {
-        if (enable) {
-            ensureNotificationPermission();
-            LyricsApiService.start(this, port);
-            if (statusLabel != null)
-                statusLabel.setText("Слушает на 127.0.0.1:" + port);
-        } else {
-            LyricsApiService.stop(this);
-            if (statusLabel != null)
-                statusLabel.setText("Выключено");
-        }
+    private void applyApiServer(boolean enabled) {
+        if (enabled) LyricsApiService.start(this);
+        else LyricsApiService.stop(this);
+        refreshApiStatus();
     }
 
-    /** Android 13+ needs POST_NOTIFICATIONS before the FGS notification can show. */
-    private void ensureNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                == PackageManager.PERMISSION_GRANTED) return;
-        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0x4672);
+    private void refreshApiStatus() {
+        TextView label = findViewById(R.id.api_status_label);
+        if (label == null) return;
+        int status = LyricsApiService.status();
+        if (!WidgetSettings.apiEnabled(this)) {
+            label.setText(R.string.api_status_disabled);
+        } else if (status > 0) {
+            label.setText(getString(R.string.api_notification_text, status));
+        } else if (status == LyricsApiService.STARTING) {
+            label.setText(R.string.api_status_starting);
+        } else {
+            label.setText(R.string.api_status_unavailable);
+        }
     }
 
     private int parsePortInput(EditText input) {
@@ -1388,6 +1408,7 @@ if (karaokePreviewAnimator != null) karaokePreviewAnimator.cancel();
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Сбросить", (dialog, which) -> {
                     WidgetSettings.reset(this);
+                    bindApiSettings();
                     refreshWidgets();
                     showMessage("Настройки сброшены");
                     root.postDelayed(this::recreate, 250L);

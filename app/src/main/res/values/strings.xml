@@ -11,7 +11,10 @@
 
     <!-- Foreground service hosting the local REST API -->
     <string name="api_notification_channel">Локальный REST API</string>
-    <string name="api_notification_channel_desc">Фоновое уведомление, которое не даёт системе убить HTTP-сервер виджета</string>
-    <string name="api_notification_title">MetroLyrics API работает</string>
+    <string name="api_notification_channel_desc">Уведомление фоновой службы локального HTTP-сервера виджета</string>
+    <string name="api_notification_title">MetroLyrics API</string>
     <string name="api_notification_text">Слушает на 127.0.0.1:%1$d</string>
+    <string name="api_status_disabled">Выключено</string>
+    <string name="api_status_starting">Запуск локального API…</string>
+    <string name="api_status_unavailable">Локальный API недоступен</string>
 </resources>

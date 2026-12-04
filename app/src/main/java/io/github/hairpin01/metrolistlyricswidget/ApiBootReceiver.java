@@ -23,12 +23,6 @@ public final class ApiBootReceiver extends BroadcastReceiver {
             Log.d(TAG, "API disabled, skipping restart");
             return;
         }
-        Log.i(TAG, "restarting API service after " + action);
-        try {
-            LyricsApiService.start(context, WidgetSettings.apiPort(context));
-        } catch (Exception e) {
-            // Android 14+ can throw ForegroundServiceStartNotAllowedException outside activity context.
-            Log.w(TAG, "failed to start FGS on boot: " + e);
-        }
+        LyricsApiService.start(context);
     }
 }

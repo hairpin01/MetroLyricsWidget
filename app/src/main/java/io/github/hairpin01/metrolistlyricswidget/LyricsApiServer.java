@@ -16,8 +16,6 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Minimal HTTP/1.1 REST API server exposing current playback state as JSON.
@@ -30,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * The server runs on the configured port (default 4672) and only accepts
  * connections on localhost (127.0.0.1) to avoid leaking data over the network.
  *
- * Lifecycle: start() / stop() can be called from any thread.
+ * The service owns this instance and closes it when destroyed.
  */
 final class LyricsApiServer {
 
@@ -40,10 +38,12 @@ final class LyricsApiServer {
     private static final String STATE_PREFS = "widget_state";
 
     private final Context appContext;
-    private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicInteger generation = new AtomicInteger(0);
-    private volatile ServerSocket serverSocket;
-    private volatile int currentPort = -1;
+    private final Runnable onStatusChanged;
+    // Guard listener ownership and socket publication with the same monitor.
+    private long generation;
+    private ServerSocket serverSocket;
+    private int requestedPort = -1;
+    private boolean closed;
     private final ExecutorService acceptor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "LyricsApi-acceptor");
@@ -59,83 +59,77 @@ final class LyricsApiServer {
         }
     });
 
-    LyricsApiServer(Context context) {
-        this.appContext = context.getApplicationContext();
+    LyricsApiServer(Context context, Runnable onStatusChanged) {
+        appContext = context.getApplicationContext();
+        this.onStatusChanged = onStatusChanged;
     }
 
-    /** Start listening on the given port. No-op if already running on the same port. */
-    void start(final int port) {
-        final int gen;
-        synchronized (this) {
-            if (running.get() && port == currentPort) return;
-            // Tear down any existing listener before binding the new one.
-            running.set(false);
-            ServerSocket old = serverSocket;
-            serverSocket = null;
-            if (old != null) closeQuietly(old);
-            gen = generation.incrementAndGet();
-            currentPort = port;
-            running.set(true);
-        }
-        acceptor.execute(new Runnable() {
-            @Override public void run() {
-                listen(port, gen);
-            }
-        });
+    /** A repeated start on the same port preserves a pending or bound listener. */
+    synchronized void start(int port) {
+        if (closed || requestedPort == port) return;
+        closeListener();
+        requestedPort = port;
+        long owner = ++generation;
+        acceptor.execute(() -> listen(port, owner));
     }
 
-    /** Stop the server and close the socket. */
-    void stop() {
-        synchronized (this) {
-            generation.incrementAndGet();
-            running.set(false);
-            ServerSocket ss = serverSocket;
-            serverSocket = null;
-            currentPort = -1;
-            if (ss != null) closeQuietly(ss);
-        }
+    /** Returns the bound port, 0 while starting, or -1 when stopped. */
+    synchronized int listeningPort() {
+        if (serverSocket != null) return requestedPort;
+        return requestedPort == -1 ? -1 : 0;
     }
 
-    private static void closeQuietly(ServerSocket ss) {
-        try { ss.close(); } catch (IOException ignored) {}
+    synchronized void close() {
+        closed = true;
+        ++generation;
+        requestedPort = -1;
+        closeListener();
+        acceptor.shutdownNow();
+        workers.shutdown();
     }
 
-    boolean isRunning() {
-        return running.get();
-    }
-
-    // ── accept loop ──────────────────────────────────────────────────────────
-
-    private void listen(int port, int gen) {
+    private void closeListener() {
+        if (serverSocket == null) return;
         try {
-            ServerSocket ss = new ServerSocket();
-            ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress("127.0.0.1", port));
-            serverSocket = ss;
+            serverSocket.close();
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to close listener", e);
+        }
+        serverSocket = null;
+    }
+
+    private void listen(int port, long owner) {
+        try (ServerSocket socket = new ServerSocket()) {
+            synchronized (this) {
+                if (generation != owner) return;
+                socket.setReuseAddress(true);
+                socket.bind(new InetSocketAddress("127.0.0.1", port));
+                serverSocket = socket;
+            }
             Log.i(TAG, "REST API listening on 127.0.0.1:" + port);
-            while (running.get() && generation.get() == gen) {
-                final Socket client;
-                try {
-                    client = ss.accept();
-                } catch (IOException e) {
-                    if (!running.get() || generation.get() != gen) break;
-                    Log.w(TAG, "accept error: " + e.getMessage());
-                    continue;
-                }
-                workers.execute(new Runnable() {
-                    @Override public void run() {
-                        handleClient(client);
+            onStatusChanged.run();
+            while (true) {
+                Socket client = socket.accept();
+                synchronized (this) {
+                    if (generation != owner) {
+                        client.close();
+                        return;
                     }
-                });
+                    workers.execute(() -> handleClient(client));
+                }
             }
         } catch (IOException e) {
-            if (running.get() && generation.get() == gen)
-                Log.e(TAG, "server socket error: " + e.getMessage());
-        } finally {
-            if (generation.get() == gen) {
-                running.set(false);
-                Log.i(TAG, "REST API stopped");
+            synchronized (this) {
+                if (generation == owner) Log.e(TAG, "REST API listener failed on port " + port, e);
             }
+        } finally {
+            synchronized (this) {
+                if (generation == owner) {
+                    serverSocket = null;
+                    requestedPort = -1;
+                }
+            }
+            onStatusChanged.run();
         }
     }
 

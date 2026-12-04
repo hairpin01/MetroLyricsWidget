@@ -1,5 +1,6 @@
 package io.github.hairpin01.metrolistlyricswidget;
 
+import android.app.ForegroundServiceStartNotAllowedException;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,109 +9,104 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
-/**
- * Foreground service that owns the local REST API.
- *
- * The plain {@link LyricsApiServer} lives on daemon threads, so any time the app
- * process got reclaimed (MIUI memory service, bg ANR kill, doze) the acceptor
- * thread died and port 4672 silently stopped answering. Running the server from
- * a foreground service gives the process OOM adj ~200 and a visible notification,
- * which keeps both the process and the socket alive.
- */
+/** Keeps the loopback API independent of the activity lifecycle. */
 public final class LyricsApiService extends Service {
-
     private static final String TAG = "LyricsApiService";
     private static final String CHANNEL_ID = "lyrics_api";
     private static final int NOTIFICATION_ID = 0x4672;
 
-    static final String ACTION_START = "io.github.hairpin01.metrolistlyricswidget.action.API_START";
-    static final String ACTION_STOP  = "io.github.hairpin01.metrolistlyricswidget.action.API_STOP";
-    static final String EXTRA_PORT   = "extra_port";
+    static final String ACTION_STATUS_CHANGED = "io.github.hairpin01.metrolistlyricswidget.action.API_STATUS_CHANGED";
+    static final int STOPPED = -1;
+    static final int FAILED = -2;
+    static final int STARTING = 0;
 
+    // Service and activity both read and update this on the main thread.
+    private static int status = STOPPED;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private LyricsApiServer server;
 
-    // ── public control surface ───────────────────────────────────────────────
-
-    /** Start (or re-target) the foreground API service. Safe to call repeatedly. */
-    static void start(Context context, int port) {
-        Intent intent = new Intent(context, LyricsApiService.class);
-        intent.setAction(ACTION_START);
-        intent.putExtra(EXTRA_PORT, port);
-        context.startForegroundService(intent);
+    static void start(Context context) {
+        try {
+            context.startForegroundService(new Intent(context, LyricsApiService.class));
+            if (status < STARTING) setStatus(context, STARTING);
+        } catch (ForegroundServiceStartNotAllowedException | SecurityException e) {
+            Log.w(TAG, "Android declined to start the API foreground service", e);
+            if (status <= STARTING) setStatus(context, FAILED);
+        }
     }
 
-    /** Stop the service and close the socket. */
     static void stop(Context context) {
         context.stopService(new Intent(context, LyricsApiService.class));
+        setStatus(context, STOPPED);
     }
 
-    // ── lifecycle ────────────────────────────────────────────────────────────
+    static int status() {
+        return status;
+    }
+
+    private static void setStatus(Context context, int newStatus) {
+        if (status == newStatus) return;
+        status = newStatus;
+        context.sendBroadcast(new Intent(ACTION_STATUS_CHANGED).setPackage(context.getPackageName()));
+    }
 
     @Override public void onCreate() {
         super.onCreate();
-        server = new LyricsApiServer(this);
+        server = new LyricsApiServer(this, () -> mainHandler.post(this::refreshListenerStatus));
         createChannel();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? null : intent.getAction();
-
-        if (ACTION_STOP.equals(action)) {
-            shutdown();
+        if (!WidgetSettings.apiEnabled(this)) {
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
 
-        // System restart (START_STICKY) with no intent: honour the stored switch.
-        if (action == null && !WidgetSettings.apiEnabled(this)) {
-            shutdown();
+        int port = WidgetSettings.apiPort(this);
+        int boundPort = server.listeningPort();
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(boundPort == port ? port : STARTING),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } catch (ForegroundServiceStartNotAllowedException | SecurityException e) {
+            Log.w(TAG, "Android declined to promote the API service to foreground", e);
+            setStatus(this, FAILED);
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
-
-        int port = (intent != null && intent.hasExtra(EXTRA_PORT))
-                ? intent.getIntExtra(EXTRA_PORT, LyricsApiServer.DEFAULT_PORT)
-                : WidgetSettings.apiPort(this);
-
-        startInForeground(port);
+        if (boundPort != port) setStatus(this, STARTING);
         server.start(port);
-        Log.i(TAG, "foreground API service up on 127.0.0.1:" + port);
         return START_STICKY;
+    }
+
+    private void refreshListenerStatus() {
+        if (server == null || !WidgetSettings.apiEnabled(this) || status == FAILED) return;
+        int port = server.listeningPort();
+        if (port == STARTING) return;
+        if (port == STOPPED) {
+            setStatus(this, FAILED);
+            stopSelf();
+            return;
+        }
+        setStatus(this, port);
+        getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, buildNotification(port));
     }
 
     @Override public IBinder onBind(Intent intent) {
         return null;
     }
 
-    @Override public void onTaskRemoved(Intent rootIntent) {
-        // Swiping the app away must not kill the endpoint; keep it alive instead.
-        Log.i(TAG, "task removed, keeping API alive");
-        super.onTaskRemoved(rootIntent);
-    }
-
     @Override public void onDestroy() {
-        shutdown();
-        super.onDestroy();
-    }
-
-    private void shutdown() {
-        if (server != null) server.stop();
+        server.close();
+        server = null;
+        mainHandler.removeCallbacksAndMessages(null);
         stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
-        Log.i(TAG, "foreground API service down");
-    }
-
-    // ── notification ─────────────────────────────────────────────────────────
-
-    private void startInForeground(int port) {
-        Notification notification = buildNotification(port);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
+        if (status != FAILED) setStatus(this, STOPPED);
+        super.onDestroy();
     }
 
     private Notification buildNotification(int port) {
@@ -123,12 +119,12 @@ public final class LyricsApiService extends Service {
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(getString(R.string.api_notification_title))
-                .setContentText(getString(R.string.api_notification_text, port))
+                .setContentText(port > 0 ? getString(R.string.api_notification_text, port)
+                        : getString(R.string.api_status_starting))
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setCategory(Notification.CATEGORY_SERVICE)
-                .setPriority(Notification.PRIORITY_LOW)
                 .build();
     }
 
