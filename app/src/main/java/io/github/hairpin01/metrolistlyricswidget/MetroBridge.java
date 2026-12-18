@@ -127,7 +127,7 @@ final class MetroBridge implements Runnable {
             }
 
             TrackInfo info = readTrackInfo(player, trackId);
-            long position = stateFlowLong(player, "currentPosition", 0L);
+            long position = playbackPositionMs(player);
             long duration = stateFlowLong(player, "duration", 0L);
             if (!trackId.equals(currentTrackId)) {
                 beginTrack(trackId, info, playing, position, duration);
@@ -222,11 +222,26 @@ final class MetroBridge implements Runnable {
         }
     }
 
+    // MetroList 14.2 can leave currentPosition unchanged for 5s in the background.
+    // Read the player clock on the main looper, including after seeks and pauses.
+    private long playbackPositionMs(Object player) {
+        return positionOrFallback(call(player, "getRealtimePositionMs"),
+                () -> stateFlowLong(player, "currentPosition", 0L));
+    }
+
+    static long positionOrFallback(Object realtime, java.util.function.LongSupplier fallback) {
+        if (realtime instanceof Number) {
+            long position = ((Number) realtime).longValue();
+            if (position >= 0L) return position;
+        }
+        return fallback.getAsLong();
+    }
+
     private long[] playerTimeline() {
         try {
             Object player = getField(service, "player");
             return new long[]{
-                    stateFlowLong(player, "currentPosition", 0L),
+                    playbackPositionMs(player),
                     stateFlowLong(player, "duration", 0L)
             };
         } catch (Throwable ignored) {
@@ -962,7 +977,7 @@ final class MetroBridge implements Runnable {
         XposedBridge.log("[MetroLyrics] " + message);
     }
 
-    private static final class KaraokeFrame {
+    static final class KaraokeFrame {
         final int highlightEnd;
         final int activeStart;
         final int activeEnd;
