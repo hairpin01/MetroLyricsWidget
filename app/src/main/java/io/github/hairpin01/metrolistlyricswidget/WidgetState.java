@@ -23,9 +23,14 @@ import android.widget.RemoteViews;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class WidgetState {
     private static final String PREFS = "widget_state";
+    private static final ExecutorService UPDATE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean UPDATE_PENDING = new AtomicBoolean(false);
 
     private WidgetState() {}
 
@@ -117,10 +122,19 @@ final class WidgetState {
     }
 
     static void updateAll(Context context) {
-        Context app = context.getApplicationContext();
-        AppWidgetManager manager = AppWidgetManager.getInstance(app);
-        int[] ids = manager.getAppWidgetIds(new ComponentName(app, LyricsWidgetProvider.class));
-        update(app, manager, ids);
+        final Context app = context.getApplicationContext();
+        if (!UPDATE_PENDING.compareAndSet(false, true)) return;
+        UPDATE_EXECUTOR.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    AppWidgetManager manager = AppWidgetManager.getInstance(app);
+                    int[] ids = manager.getAppWidgetIds(new ComponentName(app, LyricsWidgetProvider.class));
+                    update(app, manager, ids);
+                } finally {
+                    UPDATE_PENDING.set(false);
+                }
+            }
+        });
     }
 
     static void update(Context context, AppWidgetManager manager, int[] ids) {

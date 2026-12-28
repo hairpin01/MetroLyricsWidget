@@ -359,13 +359,11 @@ final class MetroBridge implements Runnable {
             args[4] = duration;
             args[5] = null;
             int mask = 0;
-            for (int bit = 4; bit <= 12; bit++) mask |= (1 << bit);
-            Object maskObj = java.lang.reflect.Array.newInstance(int.class, 0).getClass().isArray() ? null : null;
-            Object maskArray = java.lang.reflect.Array.newInstance(int.class, 1);
-            java.lang.reflect.Array.setInt(maskArray, 0, mask);
-            args[12] = maskArray;
+            for (int bit = 4; bit <= 11; bit++) mask |= (1 << bit);
+            args[12] = Integer.valueOf(mask);
             args[13] = continuation;
             target.setAccessible(true);
+            log("LyricsRepository method=" + target + ", track=" + expectedTrackId + ", title=" + title);
             Object immediate = target.invoke(null, args);
             Object suspended = coroutineSuspendedMarker();
             if (immediate != null && immediate != suspended) handleFetchResult(expectedTrackId, immediate);
