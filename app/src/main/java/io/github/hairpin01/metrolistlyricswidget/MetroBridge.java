@@ -109,6 +109,7 @@ final class MetroBridge implements Runnable {
         long nextDelay = 900L;
         try {
             Object player = getField(service, "player");
+            processApiCommand();
             if (player == null) {
                 sendIdle("плеер запускается");
                 schedule(nextDelay);
@@ -146,6 +147,63 @@ final class MetroBridge implements Runnable {
             log("poll failed: " + error);
         }
         schedule(nextDelay);
+    }
+
+    private void processApiCommand() {
+        String commandId = null;
+        try {
+            android.net.Uri uri = android.net.Uri.parse("content://" + Constants.MODULE_PACKAGE + ".settings/command");
+            android.database.Cursor cursor = context.getContentResolver().query(uri, null, null, null, null);
+            if (cursor == null) return;
+            String value = "";
+            try { if (cursor.moveToFirst()) value = cursor.getString(0); } finally { cursor.close(); }
+            int split = value.indexOf(':');
+            if (split <= 0) return;
+            commandId = value.substring(0, split);
+            String id = commandId;
+            String command = value.substring(split + 1);
+            Object player = getField(service, "player");
+            if (player == null) return;
+            boolean playing = stateFlowBool(player, "isPlaying", false);
+            if ("play".equals(command)) call(player, "resume");
+            else if ("pause".equals(command)) call(player, "pause");
+            else if ("toggle".equals(command)) call(player, playing ? "pause" : "resume");
+            else if ("next".equals(command)) call(player, "skipToNext");
+            else if ("previous".equals(command)) call(player, "skipToPrevious");
+            else if ("like".equals(command)) {
+                Object song = currentSongValue(player);
+                if (song != null) {
+                    Class<?> likeState = XposedHelpers.findClass("com.metrolist.shared.state.SongLikeState", targetClassLoader);
+                    XposedHelpers.callStaticMethod(likeState, "toggleLike", song);
+                }
+            } else if ("download".equals(command)) {
+                enqueueDownload(currentSongValue(player));
+            }
+            android.content.ContentValues cleared = new android.content.ContentValues();
+            cleared.put(SettingsProvider.COLUMN_COMMAND, "");
+            int clearedRows = context.getContentResolver().update(
+                    SettingsProvider.COMMAND_URI, cleared, id, null);
+            if (clearedRows != 1) {
+                log("API command completed but mailbox clear missed: " + command + " id=" + id);
+            } else {
+                log("API command completed: " + command + " id=" + id);
+            }
+        } catch (Throwable error) {
+            if (commandId != null) {
+                try {
+                    clearApiCommand(commandId);
+                } catch (Throwable clearError) {
+                    log("API command cleanup failed: " + clearError);
+                }
+            }
+            log("API command failed: " + error);
+        }
+    }
+
+    private void clearApiCommand(String id) {
+        android.content.ContentValues cleared = new android.content.ContentValues();
+        cleared.put(SettingsProvider.COLUMN_COMMAND, "");
+        context.getContentResolver().update(SettingsProvider.COMMAND_URI, cleared, id, null);
     }
 
     private void schedule(long delayMs) {
@@ -293,6 +351,7 @@ final class MetroBridge implements Runnable {
             String title = string(read(song, "title", "getTitle"));
             Object artists = read(song, "artists", "getArtists");
             String artist = artistNames(artists);
+            log("fetch track=" + expectedTrackId + ", songId=" + songId + ", title=" + title + ", artist=" + artist);
             Long durationRaw = stateFlowLongBox(player, "duration");
             Long duration = durationRaw == null ? null : durationRaw;
             Object helper = resolveLyricsRepository();
@@ -399,29 +458,9 @@ final class MetroBridge implements Runnable {
         }
     }
     private Object resolveLyricsRepository() {
-        // MetroList 14 (R8): Koin.get() stripped; resolve via GlobalContext._koin
-        // -> ScopeRegistry.rootScope -> Scope.resolve(ClassReference, null)
         try {
             Class<?> repoClass = Class.forName("com.metrolist.shared.repository.LyricsRepository", false, targetClassLoader);
-            Class<?> globalCtx = Class.forName("org.koin.core.context.GlobalContext", false, targetClassLoader);
-            Object koin = XposedHelpers.getStaticObjectField(globalCtx, "_koin");
-            if (koin == null) {
-                Object globalInstance = XposedHelpers.getStaticObjectField(globalCtx, "INSTANCE");
-                koin = XposedHelpers.getObjectField(globalInstance, "_koin");
-            }
-            if (koin == null) {
-                log("resolveLyricsRepository: GlobalContext._koin is null");
-                return null;
-            }
-            Object scopeRegistry = XposedHelpers.getObjectField(koin, "scopeRegistry");
-            Object rootScope = XposedHelpers.getObjectField(scopeRegistry, "rootScope");
-            if (rootScope == null) {
-                log("resolveLyricsRepository: rootScope is null");
-                return null;
-            }
-            Class<?> reflectionClass = Class.forName("kotlin.jvm.internal.Reflection", false, targetClassLoader);
-            Object kClass = XposedHelpers.callStaticMethod(reflectionClass, "getOrCreateKotlinClass", repoClass);
-            Object resolved = XposedHelpers.callMethod(rootScope, "resolve", kClass, null);
+            Object resolved = resolveKoinClass(repoClass);
             if (resolved != null) log("LyricsRepository resolved via Koin rootScope");
             return resolved;
         } catch (Throwable error) {
@@ -429,10 +468,69 @@ final class MetroBridge implements Runnable {
             return null;
         }
     }
-    
-    
-    
-    
+
+    private Object resolveKoinClass(Class<?> targetClass) {
+        try {
+            Class<?> globalCtx = Class.forName("org.koin.core.context.GlobalContext", false, targetClassLoader);
+            Object koin = XposedHelpers.getStaticObjectField(globalCtx, "_koin");
+            if (koin == null) {
+                Object globalInstance = XposedHelpers.getStaticObjectField(globalCtx, "INSTANCE");
+                koin = XposedHelpers.getObjectField(globalInstance, "_koin");
+            }
+            if (koin == null) return null;
+            Object scopeRegistry = XposedHelpers.getObjectField(koin, "scopeRegistry");
+            Object rootScope = XposedHelpers.getObjectField(scopeRegistry, "rootScope");
+            if (rootScope == null) return null;
+            Class<?> reflectionClass = Class.forName("kotlin.jvm.internal.Reflection", false, targetClassLoader);
+            Object kClass = XposedHelpers.callStaticMethod(reflectionClass, "getOrCreateKotlinClass", targetClass);
+            return XposedHelpers.callMethod(rootScope, "resolve", kClass, null);
+        } catch (Throwable error) {
+            log("Koin resolve failed for " + targetClass.getName() + ": " + error);
+            return null;
+        }
+    }
+
+    private void enqueueDownload(Object song) throws Throwable {
+        if (song == null) throw new IllegalStateException("no current song");
+        Class<?> managerClass = Class.forName("com.metrolist.android.playback.SongDownloadManager", false, targetClassLoader);
+        Object manager = resolveKoinClass(managerClass);
+        if (manager == null) throw new IllegalStateException("SongDownloadManager unavailable");
+
+        final Class<?> continuationClass = Class.forName("kotlin.coroutines.Continuation", false, targetClassLoader);
+        final Class<?> emptyContextClass = Class.forName("kotlin.coroutines.EmptyCoroutineContext", false, targetClassLoader);
+        final Object emptyContext = XposedHelpers.getStaticObjectField(emptyContextClass, "INSTANCE");
+        Object continuation = Proxy.newProxyInstance(
+                targetClassLoader,
+                new Class<?>[]{continuationClass},
+                new InvocationHandler() {
+                    @Override public Object invoke(Object proxy, Method method, Object[] args) {
+                        if ("getContext".equals(method.getName())) return emptyContext;
+                        if ("resumeWith".equals(method.getName())) {
+                            log("download coroutine completed: " + (args == null || args.length == 0 ? "" : args[0]));
+                            return null;
+                        }
+                        if ("toString".equals(method.getName())) return "MetroLyricsDownloadContinuation";
+                        if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                        if ("equals".equals(method.getName())) return args != null && args.length == 1 && proxy == args[0];
+                        return null;
+                    }
+                });
+
+        Method download = null;
+        for (Method method : managerClass.getMethods()) {
+            Class<?>[] params = method.getParameterTypes();
+            if ("download".equals(method.getName()) && params.length == 2
+                    && params[1] == continuationClass) {
+                download = method;
+                break;
+            }
+        }
+        if (download == null) throw new NoSuchMethodException("SongDownloadManager.download");
+        Object result = download.invoke(manager, song, continuation);
+        Object suspended = coroutineSuspendedMarker();
+        if (result != null && result != suspended) log("download request returned: " + result);
+        else log("download request queued");
+    }
 
     private Object coroutineSuspendedMarker() {
         try {
@@ -800,7 +898,7 @@ final class MetroBridge implements Runnable {
                     title = string(read(song, "title", "getTitle"));
                     Object artists = read(song, "artists", "getArtists");
                     artist = artistNames(artists);
-                    artwork = string(read(song, "thumbnail", "getThumbnail"));
+                    artwork = firstString(song, "thumbnail", "getThumbnail", "thumbnailUrl", "getThumbnailUrl", "artwork", "getArtwork", "albumArt", "getAlbumArt", "cover", "getCover", "imageUrl", "getImageUrl");
                 }
             }
         } catch (Throwable ignored) {}
@@ -891,6 +989,15 @@ final class MetroBridge implements Runnable {
     
     
     
+
+    private String firstString(Object object, String... names) {
+        if (object == null || names == null) return "";
+        for (int i = 0; i + 1 < names.length; i += 2) {
+            String value = string(read(object, names[i], names[i + 1]));
+            if (value.length() != 0) return value;
+        }
+        return "";
+    }
 
     private String artistNames(Object value) {
         if (!(value instanceof Iterable)) return string(value);

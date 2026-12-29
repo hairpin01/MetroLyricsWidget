@@ -147,9 +147,30 @@ final class LyricsApiServer {
             String line;
             while ((line = reader.readLine()) != null && !line.isEmpty()) { /* consumed */ }
 
+            String[] request = requestLine.split(" ", 3);
+            String method = request.length > 0 ? request[0] : "";
             String path = parsePath(requestLine);
             String body;
             String contentType;
+
+            if (path.startsWith("/api/")) {
+                if (!"POST".equals(method)) {
+                    sendResponse(client.getOutputStream(), 405, "application/json", errorJson("POST required"));
+                    return;
+                }
+                String command = path.substring(5);
+                if (!isAllowedCommand(command)) {
+                    sendResponse(client.getOutputStream(), 404, "application/json", errorJson("unknown command"));
+                    return;
+                }
+                body = enqueueCommand(command);
+                sendResponse(client.getOutputStream(), body.contains("queued") ? 202 : 503, "application/json", body);
+                return;
+            }
+            if (!"GET".equals(method)) {
+                sendResponse(client.getOutputStream(), 405, "application/json", errorJson("GET required"));
+                return;
+            }
 
             if ("/health".equals(path)) {
                 body = "{\"ok\":true}";
@@ -171,6 +192,26 @@ final class LyricsApiServer {
         } finally {
             try { client.close(); } catch (IOException ignored) {}
         }
+    }
+
+    private static String errorJson(String error) {
+        return "{\"error\":" + jsonString(error) + "}";
+    }
+
+    private static boolean isAllowedCommand(String command) {
+        return "play".equals(command) || "pause".equals(command) || "toggle".equals(command)
+                || "next".equals(command) || "previous".equals(command)
+                || "like".equals(command) || "download".equals(command);
+    }
+
+    private String enqueueCommand(String command) {
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putString(SettingsProvider.COLUMN_COMMAND, command);
+        android.os.Bundle result = appContext.getContentResolver().call(
+                SettingsProvider.CONTENT_URI, "enqueueCommand", null, extras);
+        if (result == null || !result.getBoolean("ok", false)) return errorJson("command rejected");
+        return "{\"queued\":true,\"id\":" + jsonString(result.getString("id"))
+                + ",\"command\":" + jsonString(command) + "}";
     }
 
     private static String parsePath(String requestLine) {
@@ -199,7 +240,10 @@ final class LyricsApiServer {
     private static String statusText(int code) {
         switch (code) {
             case 200: return "OK";
+            case 202: return "Accepted";
             case 404: return "Not Found";
+            case 405: return "Method Not Allowed";
+            case 503: return "Service Unavailable";
             default:  return "Error";
         }
     }

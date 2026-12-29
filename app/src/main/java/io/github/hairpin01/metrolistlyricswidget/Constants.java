@@ -30,4 +30,6 @@ public final class Constants {
     public static final String EXTRA_KARAOKE = "karaoke";
     public static final String EXTRA_RAW_LYRICS = "raw_lyrics";
     public static final String EXTRA_LYRICS_JSON = "lyrics_json";
+    public static final String API_COMMAND_PREF = "api_command_pending";
+    public static final String API_COMMAND_RESULT_PREF = "api_command_result";
 }
